@@ -1,0 +1,26 @@
+[package]
+name = "splice_local"
+version = "0.1.0"
+description = "SpliceLocal Audio Manager"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "splice_local_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-fs = "2"
+tauri-plugin-dialog = "2"
+walkdir = "2.5.0"
+regex = "1.12.2"
+uuid = { version = "1.19.0", features = ["v4", "fast-rng", "macro-diagnostics"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+drag = "2.1.0"
