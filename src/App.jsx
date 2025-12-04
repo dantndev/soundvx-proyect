@@ -10,6 +10,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import WaveSurfer from 'wavesurfer.js';
 
+// --- Components ---
 const SidebarItem = ({ icon: Icon, label, active, onClick, badge }) => (
   <button
     onClick={onClick}
@@ -37,11 +38,16 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
 
   const [samples, setSamples] = useState([]);
+  const [collections, setCollections] = useState([]);
   const [currentSample, setCurrentSample] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // WaveSurfer refs
   const waveformRef = useRef(null);
   const wavesurfer = useRef(null);
+  const searchTimeoutRef = useRef(null);
+
+  // --- Initialization ---
 
   // Initialize WaveSurfer
   useEffect(() => {
@@ -58,11 +64,54 @@ export default function App() {
             normalize: true,
         });
 
-        wavesurfer.current.on('finish', () => setPlayingId(null));
+        wavesurfer.current.on('finish', () => {
+             setPlayingId(null);
+             notifyPlayback(currentSample?.id, false);
+        });
+
+        wavesurfer.current.on('play', () => {
+             if (currentSample) notifyPlayback(currentSample.id, true);
+        });
+
+        wavesurfer.current.on('pause', () => {
+             if (currentSample) notifyPlayback(currentSample.id, false);
+        });
 
         return () => wavesurfer.current.destroy();
     }
+  }, [currentSample]); // Re-bind listener if currentSample changes? No, wavesurfer instance is stable.
+
+  // Fetch initial data
+  useEffect(() => {
+      fetchSamples();
+      fetchCollections();
   }, []);
+
+  const fetchSamples = async (search = "") => {
+      try {
+          const res = await invoke('get_all_samples', { search });
+          setSamples(res);
+      } catch (err) {
+          console.error("Failed to fetch samples:", err);
+      }
+  };
+
+  const fetchCollections = async () => {
+      try {
+          const res = await invoke('get_sidebar_collections');
+          setCollections(res);
+      } catch (err) {
+          console.error("Failed to fetch collections:", err);
+      }
+  };
+
+  const notifyPlayback = (id, playing) => {
+      if (id) {
+          invoke('notify_playback_status', { id, playing });
+      }
+  };
+
+  // --- Logic ---
 
   // Handle Play/Pause & Load
   useEffect(() => {
@@ -85,7 +134,7 @@ export default function App() {
       } else {
           wavesurfer.current?.pause();
       }
-  }, [playingId, samples]);
+  }, [playingId]);
 
   const togglePlay = (id) => {
       if (playingId === id) {
@@ -102,12 +151,29 @@ export default function App() {
               multiple: false,
           });
           if (selected) {
+              // Wait for scan to complete and return new list
               const result = await invoke('scan_directory', { path: selected });
+              // result contains the full list of samples (or at least the newly scanned ones?
+              // The backend implementation returns *updated full list* or *scanned samples*?
+              // My backend impl returns `db::get_all_samples` at the end of `scan_directory`.
+              // So it is the full list.)
               setSamples(result);
+              fetchCollections(); // Refresh collections
           }
       } catch (err) {
           console.error("Import failed", err);
       }
+  };
+
+  const handleSearch = (e) => {
+      const query = e.target.value;
+      setSearchQuery(query);
+
+      // Debounce
+      if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+      searchTimeoutRef.current = setTimeout(() => {
+          fetchSamples(query);
+      }, 300);
   };
 
   // Drag & Drop to DAW
@@ -122,16 +188,18 @@ export default function App() {
   const handleDrop = (e) => {
       e.preventDefault();
       setIsDragging(false);
-      alert("Please use the 'Import Folder' button for now (Scanning implementation)");
+      alert("Please use the 'Import Folder' button for now.");
   };
 
   return (
-    <div className="flex h-screen bg-[#09090b] text-gray-300 font-sans selection:bg-blue-500/30 overflow-hidden">
+    // Background Color: Charcoal #1F2124 (approximate tailwind custom or hex)
+    <div className="flex h-screen bg-[#1F2124] text-gray-300 font-sans selection:bg-blue-500/30 overflow-hidden">
 
       {/* --- SIDEBAR --- */}
-      <div className="w-64 bg-[#111113] border-r border-white/5 flex flex-col z-20">
+      {/* Sidebar slightly darker: #181a1d */}
+      <div className="w-64 bg-[#181a1d] border-r border-white/5 flex flex-col z-20">
         {/* App Header (Draggable Region) */}
-        <div data-tauri-drag-region className="h-14 flex items-center px-4 gap-2 border-b border-white/5 select-none">
+        <div data-tauri-drag-region className="h-14 flex items-center px-4 gap-2 border-b border-white/5 select-none shrink-0">
           <div className="w-6 h-6 rounded bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-900/20 pointer-events-none">
             <Zap size={12} className="text-white fill-white" />
           </div>
@@ -141,7 +209,7 @@ export default function App() {
         {/* Navigation */}
         <div className="flex-1 overflow-y-auto p-3 space-y-6 scrollbar-hide">
           <div className="space-y-1">
-            <p className="px-3 text-[10px] font-bold text-gray-600 uppercase tracking-widest mb-2">Library</p>
+            <p className="px-3 text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-2">Library</p>
             <SidebarItem icon={Layers} label="Global Pool" active={activeTab === 'pool'} onClick={() => setActiveTab('pool')} badge={samples.length} />
             <SidebarItem icon={Heart} label="Favorites" active={activeTab === 'fav'} onClick={() => setActiveTab('fav')} />
             <SidebarItem icon={HardDrive} label="Recent Imports" active={activeTab === 'recent'} onClick={() => setActiveTab('recent')} />
@@ -149,18 +217,22 @@ export default function App() {
 
           <div className="space-y-1">
             <div className="flex items-center justify-between px-3 mb-2 group cursor-pointer">
-              <p className="text-[10px] font-bold text-gray-600 uppercase tracking-widest group-hover:text-gray-400 transition-colors">Collections</p>
+              <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest group-hover:text-gray-400 transition-colors">Collections</p>
               <Plus size={12} className="text-gray-600 group-hover:text-white transition-colors" />
             </div>
-            {/* Dynamic Libraries? For now mock items */}
-            <SidebarItem icon={Music} label="KSHMR Vol. 1" />
-            <SidebarItem icon={Music} label="Oliver PowerTools" />
-            <SidebarItem icon={Music} label="Vengeance Analog" />
+            {/* Dynamic Collections */}
+            {collections.length === 0 ? (
+                <p className="px-3 text-xs text-gray-600 italic">No collections</p>
+            ) : (
+                collections.map(c => (
+                    <SidebarItem key={c.id} icon={Music} label={c.name} />
+                ))
+            )}
           </div>
         </div>
 
         {/* Import Zone Button */}
-        <div className="p-4 border-t border-white/5">
+        <div className="p-4 border-t border-white/5 shrink-0">
           <button
             onClick={handleImport}
             className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded shadow-lg shadow-blue-900/20 transition-all flex items-center justify-center gap-2">
@@ -187,14 +259,16 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Bar */}
-        <div data-tauri-drag-region className="h-14 border-b border-white/5 bg-[#09090b]/80 backdrop-blur-md flex items-center px-6 gap-4 sticky top-0 z-10">
+        {/* Top Bar - Header Area fully draggable */}
+        <div data-tauri-drag-region className="h-14 border-b border-white/5 bg-[#1F2124]/90 backdrop-blur-md flex items-center px-6 gap-4 sticky top-0 z-10 shrink-0">
           <div className="flex-1 relative group">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 group-focus-within:text-blue-400 transition-colors" />
             <input
               type="text"
+              value={searchQuery}
+              onChange={handleSearch}
               placeholder="Search sounds, tags, keys..."
-              className="w-full bg-[#18181b] text-sm text-white pl-9 pr-4 py-2 rounded border border-white/5 focus:outline-none focus:border-blue-500/50 focus:bg-[#202025] transition-all placeholder:text-gray-600"
+              className="w-full bg-[#2a2d32] text-sm text-white pl-9 pr-4 py-2 rounded border border-white/5 focus:outline-none focus:border-blue-500/50 focus:bg-[#32353a] transition-all placeholder:text-gray-500"
             />
           </div>
           <div className="flex gap-2">
@@ -203,7 +277,7 @@ export default function App() {
         </div>
 
         {/* Filters / Chips */}
-        <div className="px-6 py-3 flex gap-2 border-b border-white/5 bg-[#09090b]">
+        <div className="px-6 py-3 flex gap-2 border-b border-white/5 bg-[#1F2124] shrink-0">
           <TagPill label="BPM: 120-130" />
           <TagPill label="Key: Fm" />
           <TagPill label="Type: Loop" />
@@ -215,12 +289,12 @@ export default function App() {
           {samples.length === 0 ? (
              <div className="flex flex-col items-center justify-center h-full text-gray-500">
                 <Music size={48} className="mb-4 opacity-20" />
-                <p>No samples loaded.</p>
+                <p>No samples found.</p>
                 <button onClick={handleImport} className="text-blue-400 hover:underline mt-2">Import a folder</button>
              </div>
           ) : (
           <table className="w-full text-left border-collapse">
-            <thead className="bg-[#111113] sticky top-0 z-10 text-[10px] uppercase tracking-wider text-gray-500 font-bold">
+            <thead className="bg-[#181a1d] sticky top-0 z-10 text-[10px] uppercase tracking-wider text-gray-500 font-bold shadow-sm">
               <tr>
                 <th className="px-6 py-2 w-12"></th> {/* Play Btn */}
                 <th className="px-4 py-2">Name</th>
@@ -235,7 +309,7 @@ export default function App() {
               {samples.map((s) => (
                 <tr
                   key={s.id}
-                  className={`group hover:bg-white/[0.02] transition-colors cursor-default ${playingId === s.id ? 'bg-blue-900/10' : ''}`}
+                  className={`group hover:bg-white/[0.04] transition-colors cursor-default ${playingId === s.id ? 'bg-blue-900/10' : ''}`}
                   onDoubleClick={() => togglePlay(s.id)}
                   draggable="true"
                   onDragStart={(e) => handleDragStart(e, s)}
@@ -246,7 +320,7 @@ export default function App() {
                       className={`w-8 h-8 rounded-full flex items-center justify-center transition-all
                         ${playingId === s.id
                           ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
-                          : 'bg-[#1e1e20] text-gray-500 group-hover:text-white group-hover:bg-[#27272a]'
+                          : 'bg-[#2a2d32] text-gray-500 group-hover:text-white group-hover:bg-[#32353a]'
                         }`}
                     >
                       {playingId === s.id ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
@@ -256,7 +330,7 @@ export default function App() {
                     <div className={`text-sm font-medium ${playingId === s.id ? 'text-blue-400' : 'text-gray-200'}`}>
                       {s.name}
                     </div>
-                    <div className="text-[10px] text-gray-600">{s.library}</div>
+                    <div className="text-[10px] text-gray-500">{s.library}</div>
                   </td>
                   <td className="px-4 py-3 flex gap-1 flex-wrap">
                     <TagPill label={s.category} />
@@ -268,7 +342,7 @@ export default function App() {
                   <td className="px-4 py-3 text-right text-xs text-gray-500 font-mono">{s.duration || '-'}</td>
                   <td className="px-4 py-3 text-right">
                     <button
-                      className="opacity-0 group-hover:opacity-100 text-gray-500 hover:text-white transition-opacity cursor-grab active:cursor-grabbing"
+                      className="text-gray-500 hover:text-white transition-opacity cursor-grab active:cursor-grabbing"
                       title="Drag to DAW"
                       onDragStart={(e) => handleDragStart(e, s)}
                       draggable="true"
@@ -284,9 +358,9 @@ export default function App() {
         </div>
 
         {/* Footer Player */}
-        <div className="h-20 bg-[#111113] border-t border-white/5 flex items-center px-6 gap-6 z-20 shadow-2xl">
+        <div className="h-20 bg-[#181a1d] border-t border-white/5 flex items-center px-6 gap-6 z-20 shadow-2xl shrink-0">
            {/* Cover Art */}
-           <div className="w-12 h-12 bg-[#1e1e20] rounded flex items-center justify-center text-gray-600">
+           <div className="w-12 h-12 bg-[#2a2d32] rounded flex items-center justify-center text-gray-600">
              <Music size={20} />
            </div>
 
@@ -300,14 +374,14 @@ export default function App() {
            </div>
 
            {/* Waveform Visualization */}
-           <div className="flex-1 h-10 bg-[#09090b] rounded overflow-hidden relative group cursor-pointer">
+           <div className="flex-1 h-10 bg-[#1F2124] rounded overflow-hidden relative group cursor-pointer">
               <div ref={waveformRef} className="w-full h-full" />
            </div>
 
            {/* Drag Handle for DAW */}
            <div className="w-32 flex flex-col items-end">
               <button
-                className="flex items-center gap-2 bg-[#1e1e20] hover:bg-[#27272a] text-xs text-gray-300 px-3 py-1.5 rounded-full transition-colors border border-white/5 cursor-grab active:cursor-grabbing"
+                className="flex items-center gap-2 bg-[#2a2d32] hover:bg-[#32353a] text-xs text-gray-300 px-3 py-1.5 rounded-full transition-colors border border-white/5 cursor-grab active:cursor-grabbing"
                 draggable="true"
                 onDragStart={(e) => currentSample && handleDragStart(e, currentSample)}
               >
