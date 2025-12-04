@@ -1,11 +1,47 @@
 mod scanner;
+mod db;
 
-use tauri::{Window};
+use tauri::{Window, State, Manager};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use db::AppState;
 
 #[tauri::command]
-fn scan_directory(path: String) -> Vec<scanner::AudioSample> {
-    scanner::scan(&path)
+fn scan_directory(app_state: State<AppState>, path: String) -> Result<Vec<db::AudioSample>, String> {
+    let samples = scanner::scan(&path);
+    let conn = app_state.db.lock().map_err(|e| e.to_string())?;
+
+    // Add root folder as Collection
+    let root_path = std::path::Path::new(&path);
+    if let Some(name) = root_path.file_name() {
+        let _ = db::insert_collection(&conn, name.to_string_lossy().to_string(), path.clone());
+    }
+
+    // Insert samples
+    for sample in &samples {
+        let _ = db::insert_sample(&conn, sample);
+    }
+
+    // Return updated full list
+    db::get_all_samples(&conn, "").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_all_samples(app_state: State<AppState>, search: String) -> Result<Vec<db::AudioSample>, String> {
+    let conn = app_state.db.lock().map_err(|e| e.to_string())?;
+    db::get_all_samples(&conn, &search).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_sidebar_collections(app_state: State<AppState>) -> Result<Vec<db::Collection>, String> {
+    let conn = app_state.db.lock().map_err(|e| e.to_string())?;
+    db::get_collections(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn notify_playback_status(id: String, playing: bool) {
+    println!("Playback status: ID {} Playing: {}", id, playing);
+    // Logic to store last played or count plays could go here
 }
 
 #[tauri::command]
@@ -42,9 +78,26 @@ fn start_drag(window: Window, path: String) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            let app_handle = app.handle();
+            let app_dir = app_handle.path().app_data_dir().expect("failed to get app dir");
+            std::fs::create_dir_all(&app_dir).expect("failed to create app dir");
+            let db_path = app_dir.join("samples.db");
+
+            let conn = db::init_db(db_path).expect("failed to init db");
+            app.manage(AppState { db: Mutex::new(conn) });
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![scan_directory, start_drag])
+        .invoke_handler(tauri::generate_handler![
+            scan_directory,
+            get_all_samples,
+            get_sidebar_collections,
+            notify_playback_status,
+            start_drag
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+#[cfg(test)] #[path = "tests/scanner_tests.rs"] mod scanner_tests;
