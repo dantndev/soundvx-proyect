@@ -1,22 +1,33 @@
 from playwright.sync_api import sync_playwright
 
-def run():
+def verify_frontend():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         try:
-            print("Navigating to localhost:1420...")
+            # Wait for Vite dev server
             page.goto("http://localhost:1420")
-            print("Waiting for 'SpliceLocal' text...")
-            page.wait_for_selector("text=SpliceLocal", timeout=10000)
+            page.wait_for_load_state("networkidle")
+
+            # Check for title
+            print("Title:", page.title())
+
+            # Check Sidebar items (Favorites)
+            favorites = page.locator('text=Favorites')
+            print("Favorites found:", favorites.count())
+
+            # Check Window Controls presence
+            window_controls = page.locator('button > svg.lucide-x')
+            print("Close button found:", window_controls.count())
 
             # Screenshot
-            page.screenshot(path="verification/ui_screenshot.png")
-            print("Screenshot taken successfully")
+            page.screenshot(path="verification/ui_fixes.png")
+            print("Screenshot saved.")
+
         except Exception as e:
-            print(f"Error: {e}")
+            print("Error:", e)
         finally:
             browser.close()
 
 if __name__ == "__main__":
-    run()
+    verify_frontend()

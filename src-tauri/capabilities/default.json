@@ -7,8 +7,12 @@
   ],
   "permissions": [
     "core:default",
-    "opener:default",
     "fs:default",
-    "dialog:default"
+    "fs:allow-read-recursive",
+    "dialog:default",
+    {
+      "identifier": "fs:scope",
+      "allow": ["$HOME/**", "$DOWNLOADS/**", "$DESKTOP/**", "$DOCUMENTS/**", "$MUSIC/**", "$PICTURES/**", "$VIDEOS/**", "*/**"]
+    }
   ]
 }
